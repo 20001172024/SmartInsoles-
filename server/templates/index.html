@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Insole · Live Gait Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.socket.io/3.1.3/socket.io.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/heatmap.js/2.0.2/heatmap.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Syne:wght@400;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg: #0d0f14;
+            --surface: #13161e;
+            --border: #1e2330;
+            --accent-blue: #3b8eff;
+            --accent-green: #22d47a;
+            --accent-orange: #ff7b3b;
+            --accent-purple: #a259ff;
+            --text-primary: #e8ecf4;
+            --text-muted: #5a6380;
+            --glow-blue: rgba(59, 142, 255, 0.15);
+            --glow-green: rgba(34, 212, 122, 0.15);
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: 'Syne', sans-serif;
+            background: var(--bg);
+            color: var(--text-primary);
+            min-height: 100vh;
+            background-image:
+                radial-gradient(ellipse at 20% 0%, rgba(59,142,255,0.07) 0%, transparent 50%),
+                radial-gradient(ellipse at 80% 100%, rgba(34,212,122,0.05) 0%, transparent 50%);
+        }
+
+        .mono { font-family: 'JetBrains Mono', monospace; }
+
+        .status-pill {
+            display: flex; align-items: center; gap: 8px;
+            padding: 6px 14px; border-radius: 999px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            font-size: 12px; font-family: 'JetBrains Mono', monospace;
+        }
+        .status-dot {
+            width: 8px; height: 8px; border-radius: 50%;
+            background: var(--text-muted);
+            transition: background 0.3s;
+        }
+        .status-dot.connected { background: var(--accent-green); box-shadow: 0 0 8px var(--accent-green); }
+        .status-dot.disconnected { background: #ff4444; }
+
+        .card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 24px;
+            position: relative;
+            overflow: hidden;
+        }
+        .card::before {
+            content: '';
+            position: absolute; top: 0; left: 0; right: 0;
+            height: 1px;
+            background: linear-gradient(90deg, transparent, rgba(255,255,255,0.06), transparent);
+        }
+
+        .card-title {
+            font-size: 13px; font-weight: 600; letter-spacing: 0.12em;
+            text-transform: uppercase; color: var(--text-muted);
+            margin-bottom: 20px;
+        }
+
+        .force-badge {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 10px 14px; border-radius: 10px;
+            background: rgba(255,255,255,0.03);
+            border: 1px solid var(--border);
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 13px;
+            transition: border-color 0.2s, background 0.2s;
+        }
+        .force-badge.active-left  { border-color: rgba(59,142,255,0.4); background: var(--glow-blue); }
+        .force-badge.active-right { border-color: rgba(34,212,122,0.4); background: var(--glow-green); }
+
+        .force-label { color: var(--text-muted); font-size: 11px; }
+        .force-value { color: var(--text-primary); font-weight: 600; }
+
+        .total-force {
+            text-align: center; padding: 16px;
+            border-radius: 12px;
+            font-family: 'JetBrains Mono', monospace;
+        }
+        .total-force-num   { font-size: 36px; font-weight: 700; line-height: 1; }
+        .total-force-label { font-size: 11px; color: var(--text-muted); letter-spacing: 0.1em; text-transform: uppercase; margin-top: 4px; }
+
+        .heatmap-container {
+            position: relative; width: 100%; aspect-ratio: 2 / 1;
+            border-radius: 12px; overflow: hidden; background: rgba(0,0,0,0.3);
+        }
+        .heatmap-canvas, .sole-overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+        }
+        .sole-overlay { pointer-events: none; opacity: 0.6; }
+
+        .imu-val-card {
+            background: rgba(255,255,255,0.02);
+            border: 1px solid var(--border);
+            border-radius: 12px; padding: 16px;
+        }
+        .imu-axis {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 6px 0;
+            border-bottom: 1px solid rgba(255,255,255,0.04);
+            font-family: 'JetBrains Mono', monospace; font-size: 13px;
+        }
+        .imu-axis:last-child { border-bottom: none; }
+        .imu-axis-label { color: var(--text-muted); }
+        .imu-axis-value { font-weight: 600; }
+
+        .control-select {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            color: var(--text-primary);
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 12px; padding: 8px 14px; border-radius: 8px;
+            outline: none; cursor: pointer; transition: border-color 0.2s;
+        }
+        .control-select:hover { border-color: var(--accent-blue); }
+        .control-select option { background: #1a1d26; }
+
+        .btn-record {
+            padding: 8px 20px; border-radius: 8px;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 12px; font-weight: 600; letter-spacing: 0.05em;
+            border: none; cursor: pointer; transition: all 0.2s;
+            background: var(--accent-blue); color: #fff;
+        }
+        .btn-record:hover { opacity: 0.85; transform: translateY(-1px); }
+        .btn-record.recording {
+            background: #ff4444;
+            animation: pulse-btn 1.5s ease-in-out infinite;
+        }
+        @keyframes pulse-btn {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(255,68,68,0.4); }
+            50%       { box-shadow: 0 0 0 8px rgba(255,68,68,0); }
+        }
+
+        .timer {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 14px; font-weight: 600;
+            color: var(--text-muted); min-width: 60px;
+        }
+        .timer.active { color: #ff4444; }
+
+        .chart-wrap { position: relative; height: 200px; }
+
+        .main-grid {
+            display: grid;
+            grid-template-columns: 1fr 1.2fr 1fr;
+            gap: 16px;
+        }
+        @media (max-width: 1024px) { .main-grid { grid-template-columns: 1fr; } }
+
+        .imu-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 16px;
+        }
+        @media (max-width: 768px) { .imu-grid { grid-template-columns: 1fr; } }
+
+        .section-label {
+            font-size: 11px; font-weight: 600; letter-spacing: 0.15em;
+            text-transform: uppercase; color: var(--text-muted);
+            padding-bottom: 12px; border-bottom: 1px solid var(--border); margin-bottom: 16px;
+        }
+
+        .balance-bar-track {
+            height: 6px; border-radius: 99px;
+            background: var(--border); position: relative; overflow: hidden;
+        }
+        .balance-bar-fill {
+            height: 100%; border-radius: 99px;
+            background: linear-gradient(90deg, var(--accent-blue), var(--accent-green));
+            transition: width 0.3s ease; width: 50%;
+        }
+    </style>
+</head>
+
+<body>
+<div style="max-width:1400px; margin:0 auto; padding:24px 20px;">
+
+    <!-- Header -->
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:28px; flex-wrap:wrap; gap:16px;">
+        <div>
+            <h1 style="font-size:24px; font-weight:800; letter-spacing:-0.02em;">Sensor Fusion Dashboard</h1>
+            <p style="font-size:13px; color:var(--text-muted); margin-top:4px; font-family:'JetBrains Mono',monospace;">FSR Insole + IMU Real-time Monitor</p>
+        </div>
+        <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+            <div class="status-pill">
+                <div class="status-dot" id="statusDot"></div>
+                <span id="statusText">Disconnected</span>
+            </div>
+            <select id="samplingRateSelect" class="control-select">
+                <option value="40" selected>40 Hz</option>
+                <option value="20">20 Hz</option>
+                <option value="10">10 Hz</option>
+                <option value="5">5 Hz</option>
+                <option value="2">2 Hz</option>
+            </select>
+            <select id="durationSelect" class="control-select">
+                <option value="manual" selected>Manual</option>
+                <option value="10">10 sec</option>
+                <option value="15">15 sec</option>
+                <option value="30">30 sec</option>
+                <option value="60">1 min</option>
+                <option value="120">2 min</option>
+                <option value="300">5 min</option>
+            </select>
+            <button id="recordButton" class="btn-record">⏺ Record</button>
+            <span class="timer" id="timerDisplay">00:00</span>
+        </div>
+    </div>
+
+    <!-- FSR + Heatmap Row -->
+    <div class="main-grid" style="margin-bottom:16px;">
+
+        <!-- LEFT FOOT -->
+        <div class="card">
+            <div class="card-title">Left Foot · FSR</div>
+            <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:16px;">
+                <div class="force-badge" id="lb1"><span class="force-label">FSR 1 · Toe</span><span class="force-value mono" id="lv1">0.00 N</span></div>
+                <div class="force-badge" id="lb2"><span class="force-label">FSR 2 · Mid-inner</span><span class="force-value mono" id="lv2">0.00 N</span></div>
+                <div class="force-badge" id="lb3"><span class="force-label">FSR 3 · Mid-outer</span><span class="force-value mono" id="lv3">0.00 N</span></div>
+                <div class="force-badge" id="lb4"><span class="force-label">FSR 4 · Heel</span><span class="force-value mono" id="lv4">0.00 N</span></div>
+            </div>
+            <div class="total-force" style="background:var(--glow-blue); border:1px solid rgba(59,142,255,0.2);">
+                <div class="total-force-num" id="leftTotal" style="color:var(--accent-blue);">0.00</div>
+                <div class="total-force-label">Total Force (N)</div>
+            </div>
+            <div class="chart-wrap" style="margin-top:16px;">
+                <canvas id="leftFootChart"></canvas>
+            </div>
+        </div>
+
+        <!-- HEATMAP CENTER -->
+        <div class="card" style="display:flex; flex-direction:column; gap:16px;">
+            <div class="card-title">Pressure Heatmap</div>
+            <div id="combinedHeatmapContainer" class="heatmap-container">
+                <img src="/static/outline.png" alt="Sole" class="sole-overlay" onerror="this.style.display='none'">
+            </div>
+            <div style="margin-top:8px;">
+                <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--text-muted); margin-bottom:6px; font-family:'JetBrains Mono',monospace;">
+                    <span>LEFT</span><span id="balanceText">50% / 50%</span><span>RIGHT</span>
+                </div>
+                <div class="balance-bar-track">
+                    <div class="balance-bar-fill" id="balanceBarFill"></div>
+                </div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:4px;">
+                <div class="total-force" style="background:var(--glow-blue); border:1px solid rgba(59,142,255,0.2);">
+                    <div class="total-force-num" style="font-size:22px; color:var(--accent-blue);" id="combinedLeft">0.00</div>
+                    <div class="total-force-label">Left (N)</div>
+                </div>
+                <div class="total-force" style="background:var(--glow-green); border:1px solid rgba(34,212,122,0.2);">
+                    <div class="total-force-num" style="font-size:22px; color:var(--accent-green);" id="combinedRight">0.00</div>
+                    <div class="total-force-label">Right (N)</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- RIGHT FOOT -->
+        <div class="card">
+            <div class="card-title">Right Foot · FSR</div>
+            <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:16px;">
+                <div class="force-badge" id="rb1"><span class="force-label">FSR 1 · Toe</span><span class="force-value mono" id="rv1">0.00 N</span></div>
+                <div class="force-badge" id="rb2"><span class="force-label">FSR 2 · Mid-inner</span><span class="force-value mono" id="rv2">0.00 N</span></div>
+                <div class="force-badge" id="rb3"><span class="force-label">FSR 3 · Mid-outer</span><span class="force-value mono" id="rv3">0.00 N</span></div>
+                <div class="force-badge" id="rb4"><span class="force-label">FSR 4 · Heel</span><span class="force-value mono" id="rv4">0.00 N</span></div>
+            </div>
+            <div class="total-force" style="background:var(--glow-green); border:1px solid rgba(34,212,122,0.2);">
+                <div class="total-force-num" id="rightTotal" style="color:var(--accent-green);">0.00</div>
+                <div class="total-force-label">Total Force (N)</div>
+            </div>
+            <div class="chart-wrap" style="margin-top:16px;">
+                <canvas id="rightFootChart"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <!-- IMU Section -->
+    <div class="card">
+        <div class="section-label">IMU Data · WT901BLECL5.0</div>
+        <div class="imu-grid" style="margin-bottom:20px;">
+            <div class="imu-val-card">
+                <div style="font-size:11px; font-weight:700; letter-spacing:0.12em; text-transform:uppercase; color:var(--accent-orange); margin-bottom:10px;">Acceleration (m/s²)</div>
+                <div class="imu-axis"><span class="imu-axis-label">X</span><span class="imu-axis-value" id="acc_x_val" style="color:var(--accent-orange);">N/A</span></div>
+                <div class="imu-axis"><span class="imu-axis-label">Y</span><span class="imu-axis-value" id="acc_y_val" style="color:var(--accent-orange);">N/A</span></div>
+                <div class="imu-axis"><span class="imu-axis-label">Z</span><span class="imu-axis-value" id="acc_z_val" style="color:var(--accent-orange);">N/A</span></div>
+            </div>
+            <div class="imu-val-card">
+                <div style="font-size:11px; font-weight:700; letter-spacing:0.12em; text-transform:uppercase; color:var(--accent-blue); margin-bottom:10px;">Gyroscope (°/s)</div>
+                <div class="imu-axis"><span class="imu-axis-label">X</span><span class="imu-axis-value" id="gyro_x_val" style="color:var(--accent-blue);">N/A</span></div>
+                <div class="imu-axis"><span class="imu-axis-label">Y</span><span class="imu-axis-value" id="gyro_y_val" style="color:var(--accent-blue);">N/A</span></div>
+                <div class="imu-axis"><span class="imu-axis-label">Z</span><span class="imu-axis-value" id="gyro_z_val" style="color:var(--accent-blue);">N/A</span></div>
+            </div>
+            <div class="imu-val-card">
+                <div style="font-size:11px; font-weight:700; letter-spacing:0.12em; text-transform:uppercase; color:var(--accent-purple); margin-bottom:10px;">Euler Angles (°)</div>
+                <div class="imu-axis"><span class="imu-axis-label">Roll</span><span class="imu-axis-value" id="roll_val" style="color:var(--accent-purple);">N/A</span></div>
+                <div class="imu-axis"><span class="imu-axis-label">Pitch</span><span class="imu-axis-value" id="pitch_val" style="color:var(--accent-purple);">N/A</span></div>
+                <div class="imu-axis"><span class="imu-axis-label">Yaw</span><span class="imu-axis-value" id="yaw_val" style="color:var(--accent-purple);">N/A</span></div>
+            </div>
+        </div>
+        <div class="imu-grid">
+            <div class="chart-wrap"><canvas id="accChart"></canvas></div>
+            <div class="chart-wrap"><canvas id="gyroChart"></canvas></div>
+            <div class="chart-wrap"><canvas id="angleChart"></canvas></div>
+        </div>
+    </div>
+</div>
+
+<script>
+// =====================================================
+// SERVER URL
+// =====================================================
+// Served by Flask -> same origin. Opened as a local file -> assume localhost.
+const SERVER_URL = window.location.protocol === 'file:'
+    ? 'http://localhost:5000'
+    : window.location.origin;
+
+console.log('🔌 Connecting to server:', SERVER_URL);
+
+// =====================================================
+// SOCKET CONNECTION
+// =====================================================
+const socket = io(SERVER_URL, {
+    transports: ['polling', 'websocket'],
+    reconnection: true,
+    reconnectionAttempts: 10,
+    reconnectionDelay: 1000,
+    reconnectionDelayMax: 5000
+});
+
+socket.on('connect', () => {
+    socket.emit('register', { type: 'browser' });
+    document.getElementById('statusDot').className = 'status-dot connected';
+    document.getElementById('statusText').textContent = 'Connected';
+    console.log('✅ Connected to server.');
+});
+
+socket.on('connect_error', (error) => {
+    console.error('❌ Connection error:', error);
+    document.getElementById('statusDot').className = 'status-dot disconnected';
+    document.getElementById('statusText').textContent = 'Error';
+});
+
+socket.on('disconnect', (reason) => {
+    document.getElementById('statusDot').className = 'status-dot disconnected';
+    document.getElementById('statusText').textContent = 'Disconnected';
+    console.log('❌ Disconnected:', reason);
+});
+
+socket.on('reconnect_attempt', (attempt) => {
+    console.log('🔄 Reconnection attempt', attempt);
+    document.getElementById('statusText').textContent = 'Reconnecting...';
+});
+
+socket.on('reconnect', (attemptNumber) => {
+    console.log('✅ Reconnected after', attemptNumber, 'attempts');
+    socket.emit('register', { type: 'browser' });
+});
+
+// =====================================================
+// STATE — declared ONCE, no duplicates
+// =====================================================
+let isRecording      = false;
+let recordedRows     = {};       // key = timestamp string, value = merged row object
+let recordingTimer   = null;
+let recordingTimeout = null;
+let startTime        = 0;
+let lastIMU          = null;     // latest IMU snapshot, attached to every FSR row
+let leftTotalForce   = 0;
+let rightTotalForce  = 0;
+
+// =====================================================
+// DOM REFS
+// =====================================================
+const recordButton       = document.getElementById('recordButton');
+const durationSelect     = document.getElementById('durationSelect');
+const timerDisplay       = document.getElementById('timerDisplay');
+const samplingRateSelect = document.getElementById('samplingRateSelect');
+
+// =====================================================
+// HEATMAP
+// =====================================================
+const combinedHeatmapContainer = document.getElementById('combinedHeatmapContainer');
+
+const sensorCoordinates = {
+    left_fsr1:  { x: 90,  y: 75  },
+    left_fsr2:  { x: 120, y: 100 },
+    left_fsr3:  { x: 50,  y: 100 },
+    left_fsr4:  { x: 80,  y: 165 },
+    right_fsr1: { x: 330, y: 75  },
+    right_fsr2: { x: 370, y: 100 },
+    right_fsr3: { x: 310, y: 100 },
+    right_fsr4: { x: 340, y: 170 }
+};
+
+const heatmapPoints = [
+    { x: sensorCoordinates.left_fsr1.x,  y: sensorCoordinates.left_fsr1.y,  value: 0 },
+    { x: sensorCoordinates.left_fsr2.x,  y: sensorCoordinates.left_fsr2.y,  value: 0 },
+    { x: sensorCoordinates.left_fsr3.x,  y: sensorCoordinates.left_fsr3.y,  value: 0 },
+    { x: sensorCoordinates.left_fsr4.x,  y: sensorCoordinates.left_fsr4.y,  value: 0 },
+    { x: sensorCoordinates.right_fsr1.x, y: sensorCoordinates.right_fsr1.y, value: 0 },
+    { x: sensorCoordinates.right_fsr2.x, y: sensorCoordinates.right_fsr2.y, value: 0 },
+    { x: sensorCoordinates.right_fsr3.x, y: sensorCoordinates.right_fsr3.y, value: 0 },
+    { x: sensorCoordinates.right_fsr4.x, y: sensorCoordinates.right_fsr4.y, value: 0 }
+];
+
+const combinedHeatmap = h337.create({
+    container: combinedHeatmapContainer,
+    radius: 35,
+    maxOpacity: 0.85,
+    minOpacity: 0,
+    blur: 0.8,
+    gradient: {
+        '0.0': '#0d2b6e',
+        '0.3': '#1a6ec4',
+        '0.6': '#22d47a',
+        '0.8': '#ffb800',
+        '1.0': '#ff4444'
+    }
+});
+
+// =====================================================
+// CHART HELPERS
+// =====================================================
+const chartDefaults = {
+    maintainAspectRatio: false,
+    responsive: true,
+    animation: { duration: 150 },
+    plugins: {
+        legend: { display: false },
+        tooltip: {
+            backgroundColor: '#1a1d26',
+            titleColor: '#e8ecf4',
+            bodyColor: '#8892a4',
+            borderColor: '#1e2330',
+            borderWidth: 1
+        }
+    }
+};
+
+function barChartConfig(labels, data, color, unit, yMin, yMax, titleText) {
+    return {
+        type: 'bar',
+        data: {
+            labels,
+            datasets: [{
+                data,
+                backgroundColor: color + 'cc',
+                borderColor: color,
+                borderWidth: 1,
+                borderRadius: 6
+            }]
+        },
+        options: {
+            ...chartDefaults,
+            scales: {
+                y: {
+                    min: yMin, max: yMax,
+                    beginAtZero: yMin === 0,
+                    title: { display: true, text: unit, color: '#5a6380', font: { size: 11 } },
+                    grid: { color: 'rgba(255,255,255,0.04)' },
+                    ticks: { color: '#5a6380', font: { size: 10 }, maxTicksLimit: 5 }
+                },
+                x: {
+                    grid: { display: false },
+                    ticks: { color: '#5a6380', font: { size: 11 } }
+                }
+            },
+            plugins: {
+                ...chartDefaults.plugins,
+                title: { display: true, text: titleText, color: '#8892a4', font: { size: 12, weight: '600' } }
+            }
+        }
+    };
+}
+
+const sensorLabels = ['FSR 1', 'FSR 2', 'FSR 3', 'FSR 4'];
+
+const leftChart = new Chart(
+    document.getElementById('leftFootChart').getContext('2d'),
+    barChartConfig(sensorLabels, [0,0,0,0], '#3b8eff', 'Force (N)', 0, 100, 'Left Foot Forces')
+);
+const rightChart = new Chart(
+    document.getElementById('rightFootChart').getContext('2d'),
+    barChartConfig(sensorLabels, [0,0,0,0], '#22d47a', 'Force (N)', 0, 100, 'Right Foot Forces')
+);
+const accChart = new Chart(
+    document.getElementById('accChart').getContext('2d'),
+    barChartConfig(['X','Y','Z'], [0,0,0], '#ff7b3b', 'm/s²', -20, 20, 'Acceleration')
+);
+const gyroChart = new Chart(
+    document.getElementById('gyroChart').getContext('2d'),
+    barChartConfig(['X','Y','Z'], [0,0,0], '#3b8eff', '°/s', -250, 250, 'Gyroscope')
+);
+const angleChart = new Chart(
+    document.getElementById('angleChart').getContext('2d'),
+    barChartConfig(['Roll','Pitch','Yaw'], [0,0,0], '#a259ff', '°', -180, 180, 'Euler Angles')
+);
+
+// =====================================================
+// UI HELPERS
+// =====================================================
+function updateBalanceBar(leftN, rightN) {
+    const total = leftN + rightN;
+    const leftPct  = total > 0 ? (leftN / total * 100) : 50;
+    const rightPct = 100 - leftPct;
+    document.getElementById('balanceBarFill').style.width = leftPct + '%';
+    document.getElementById('balanceText').textContent =
+        leftPct.toFixed(0) + '% / ' + rightPct.toFixed(0) + '%';
+}
+
+function setForceBadgeActive(id, active, side) {
+    const el = document.getElementById(id);
+    el.classList.remove('active-left', 'active-right');
+    if (active) el.classList.add(side === 'left' ? 'active-left' : 'active-right');
+}
+
+function updateTimerDisplay() {
+    const elapsed = Math.floor((Date.now() - startTime) / 1000);
+    const m = Math.floor(elapsed / 60).toString().padStart(2, '0');
+    const s = (elapsed % 60).toString().padStart(2, '0');
+    timerDisplay.textContent = m + ':' + s;
+}
+
+// =====================================================
+// RECORDING
+// =====================================================
+function toggleRecording() {
+    isRecording = !isRecording;
+
+    if (isRecording) {
+        recordedRows = {};
+        recordButton.textContent = '⏹ Stop';
+        recordButton.classList.add('recording');
+        durationSelect.disabled = true;
+        timerDisplay.classList.add('active');
+        startTime = Date.now();
+        updateTimerDisplay();
+        recordingTimer = setInterval(updateTimerDisplay, 1000);
+
+        const dur = parseInt(durationSelect.value, 10);
+        if (!isNaN(dur)) {
+            recordingTimeout = setTimeout(toggleRecording, dur * 1000);
+        }
+    } else {
+        recordButton.textContent = '⏺ Record';
+        recordButton.classList.remove('recording');
+        durationSelect.disabled = false;
+        timerDisplay.classList.remove('active');
+        clearInterval(recordingTimer);
+        clearTimeout(recordingTimeout);
+        recordingTimer   = null;
+        recordingTimeout = null;
+        timerDisplay.textContent = '00:00';
+        downloadCSV();
+    }
+}
+
+recordButton.addEventListener('click', toggleRecording);
+
+samplingRateSelect.addEventListener('change', function(e) {
+    const rate = parseInt(e.target.value, 10);
+    if (!isNaN(rate)) {
+        socket.emit('change_sampling_rate', { rate: rate });
+        console.log('Rate →', rate, 'Hz');
+    }
+});
+
+// =====================================================
+// CSV DOWNLOAD
+// =====================================================
+function downloadCSV() {
+    const rows = Object.values(recordedRows);
+    if (rows.length === 0) {
+        console.log('No data recorded.');
+        return;
+    }
+
+    // Sort chronologically
+    rows.sort(function(a, b) { return a._ts - b._ts; });
+
+    const header = [
+        'timestamp',
+        'left_fsr1_N', 'left_fsr2_N', 'left_fsr3_N', 'left_fsr4_N',
+        'right_fsr1_N', 'right_fsr2_N', 'right_fsr3_N', 'right_fsr4_N',
+        'acc_x', 'acc_y', 'acc_z',
+        'gyro_x', 'gyro_y', 'gyro_z',
+        'roll', 'pitch', 'yaw'
+    ].join(',');
+
+    const lines = rows.map(function(r) {
+        return [
+            r.timestamp  || '',
+            r.lf1 !== undefined ? r.lf1 : '',
+            r.lf2 !== undefined ? r.lf2 : '',
+            r.lf3 !== undefined ? r.lf3 : '',
+            r.lf4 !== undefined ? r.lf4 : '',
+            r.rf1 !== undefined ? r.rf1 : '',
+            r.rf2 !== undefined ? r.rf2 : '',
+            r.rf3 !== undefined ? r.rf3 : '',
+            r.rf4 !== undefined ? r.rf4 : '',
+            r.acc_x  !== undefined ? r.acc_x  : '',
+            r.acc_y  !== undefined ? r.acc_y  : '',
+            r.acc_z  !== undefined ? r.acc_z  : '',
+            r.gyro_x !== undefined ? r.gyro_x : '',
+            r.gyro_y !== undefined ? r.gyro_y : '',
+            r.gyro_z !== undefined ? r.gyro_z : '',
+            r.roll   !== undefined ? r.roll   : '',
+            r.pitch  !== undefined ? r.pitch  : '',
+            r.yaw    !== undefined ? r.yaw    : ''
+        ].join(',');
+    });
+
+    const csv  = header + '\n' + lines.join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url  = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const now  = new Date();
+    const dateStr = now.toISOString().slice(0, 10);
+    const timeStr = now.toTimeString().slice(0, 8).replace(/:/g, '-');
+    link.setAttribute('href', url);
+    link.setAttribute('download', 'sensor_' + dateStr + '_' + timeStr + '.csv');
+    link.style.visibility = 'hidden';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    console.log('✅ CSV downloaded with', rows.length, 'rows.');
+}
+
+// =====================================================
+// HELPER — get or create a row for this timestamp
+// =====================================================
+function getRow(ts) {
+    if (!recordedRows[ts]) {
+        recordedRows[ts] = { _ts: Date.now(), timestamp: ts };
+    }
+    return recordedRows[ts];
+}
+
+// =====================================================
+// SOCKET EVENTS — FSR DATA
+// =====================================================
+socket.on('sensor_update', function(data) {
+    if (!data || typeof data !== 'object') return;
+
+    const forces = [data.force1_N, data.force2_N, data.force3_N, data.force4_N];
+    const total  = forces.reduce(function(a, b) { return a + b; }, 0);
+
+    if (data.id === 'left') {
+        ['lb1','lb2','lb3','lb4'].forEach(function(id, i) {
+            setForceBadgeActive(id, forces[i] > 0.5, 'left');
+        });
+        document.getElementById('lv1').textContent = forces[0].toFixed(2) + ' N';
+        document.getElementById('lv2').textContent = forces[1].toFixed(2) + ' N';
+        document.getElementById('lv3').textContent = forces[2].toFixed(2) + ' N';
+        document.getElementById('lv4').textContent = forces[3].toFixed(2) + ' N';
+        document.getElementById('leftTotal').textContent    = total.toFixed(2);
+        document.getElementById('combinedLeft').textContent = total.toFixed(2);
+
+        leftChart.data.datasets[0].data = forces;
+        leftChart.update();
+
+        heatmapPoints[0].value = forces[0];
+        heatmapPoints[1].value = forces[1];
+        heatmapPoints[2].value = forces[2];
+        heatmapPoints[3].value = forces[3];
+        leftTotalForce = total;
+
+        if (isRecording) {
+            const ts  = data.timestamp || new Date().toISOString();
+            const row = getRow(ts);
+            row.lf1 = forces[0].toFixed(4);
+            row.lf2 = forces[1].toFixed(4);
+            row.lf3 = forces[2].toFixed(4);
+            row.lf4 = forces[3].toFixed(4);
+            // Attach latest IMU snapshot so every FSR row has IMU context
+            if (lastIMU) {
+                row.acc_x  = lastIMU.acc.x.toFixed(4);
+                row.acc_y  = lastIMU.acc.y.toFixed(4);
+                row.acc_z  = lastIMU.acc.z.toFixed(4);
+                row.gyro_x = lastIMU.gyro.x.toFixed(4);
+                row.gyro_y = lastIMU.gyro.y.toFixed(4);
+                row.gyro_z = lastIMU.gyro.z.toFixed(4);
+                row.roll   = lastIMU.angle.roll.toFixed(4);
+                row.pitch  = lastIMU.angle.pitch.toFixed(4);
+                row.yaw    = lastIMU.angle.yaw.toFixed(4);
+            }
+        }
+
+    } else if (data.id === 'right') {
+        ['rb1','rb2','rb3','rb4'].forEach(function(id, i) {
+            setForceBadgeActive(id, forces[i] > 0.5, 'right');
+        });
+        document.getElementById('rv1').textContent = forces[0].toFixed(2) + ' N';
+        document.getElementById('rv2').textContent = forces[1].toFixed(2) + ' N';
+        document.getElementById('rv3').textContent = forces[2].toFixed(2) + ' N';
+        document.getElementById('rv4').textContent = forces[3].toFixed(2) + ' N';
+        document.getElementById('rightTotal').textContent    = total.toFixed(2);
+        document.getElementById('combinedRight').textContent = total.toFixed(2);
+
+        rightChart.data.datasets[0].data = forces;
+        rightChart.update();
+
+        heatmapPoints[4].value = forces[0];
+        heatmapPoints[5].value = forces[1];
+        heatmapPoints[6].value = forces[2];
+        heatmapPoints[7].value = forces[3];
+        rightTotalForce = total;
+
+        if (isRecording) {
+            const ts  = data.timestamp || new Date().toISOString();
+            const row = getRow(ts);
+            row.rf1 = forces[0].toFixed(4);
+            row.rf2 = forces[1].toFixed(4);
+            row.rf3 = forces[2].toFixed(4);
+            row.rf4 = forces[3].toFixed(4);
+        }
+    }
+
+    const maxVal = Math.max.apply(null, heatmapPoints.map(function(p) { return p.value; }).concat([1]));
+    combinedHeatmap.setData({ max: maxVal, data: heatmapPoints });
+    updateBalanceBar(leftTotalForce, rightTotalForce);
+});
+
+// =====================================================
+// SOCKET EVENTS — IMU DATA
+// =====================================================
+socket.on('imu_update', function(data) {
+    if (!data) return;
+    lastIMU = data;  // always cache the latest reading
+
+    document.getElementById('acc_x_val').textContent  = data.acc.x.toFixed(2);
+    document.getElementById('acc_y_val').textContent  = data.acc.y.toFixed(2);
+    document.getElementById('acc_z_val').textContent  = data.acc.z.toFixed(2);
+    document.getElementById('gyro_x_val').textContent = data.gyro.x.toFixed(2);
+    document.getElementById('gyro_y_val').textContent = data.gyro.y.toFixed(2);
+    document.getElementById('gyro_z_val').textContent = data.gyro.z.toFixed(2);
+    document.getElementById('roll_val').textContent   = data.angle.roll.toFixed(1)  + '°';
+    document.getElementById('pitch_val').textContent  = data.angle.pitch.toFixed(1) + '°';
+    document.getElementById('yaw_val').textContent    = data.angle.yaw.toFixed(1)   + '°';
+
+    accChart.data.datasets[0].data   = [data.acc.x,        data.acc.y,        data.acc.z];
+    gyroChart.data.datasets[0].data  = [data.gyro.x,       data.gyro.y,       data.gyro.z];
+    angleChart.data.datasets[0].data = [data.angle.roll,   data.angle.pitch,  data.angle.yaw];
+    accChart.update();
+    gyroChart.update();
+    angleChart.update();
+
+    if (isRecording) {
+        const ts  = data.timestamp || new Date().toISOString();
+        const row = getRow(ts);
+        row.acc_x  = data.acc.x.toFixed(4);
+        row.acc_y  = data.acc.y.toFixed(4);
+        row.acc_z  = data.acc.z.toFixed(4);
+        row.gyro_x = data.gyro.x.toFixed(4);
+        row.gyro_y = data.gyro.y.toFixed(4);
+        row.gyro_z = data.gyro.z.toFixed(4);
+        row.roll   = data.angle.roll.toFixed(4);
+        row.pitch  = data.angle.pitch.toFixed(4);
+        row.yaw    = data.angle.yaw.toFixed(4);
+    }
+});
+</script>
+</body>
+</html>

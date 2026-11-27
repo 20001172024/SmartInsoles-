@@ -1,0 +1,5 @@
+flask>=3.0
+flask-socketio>=5.3
+python-socketio[client]>=5.10
+simple-websocket>=1.0
+pyserial>=3.5
